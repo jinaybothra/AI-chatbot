@@ -20,22 +20,46 @@ from langchain_openrouter import ChatOpenRouter
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
+# -----------------------------------------------------------------------------
+# Configuration
+# -----------------------------------------------------------------------------
 load_dotenv()
 
+
+def get_config(key: str, default: str = "") -> str:
+    """Read secrets from Streamlit Cloud first, then fall back to local .env."""
+    try:
+        value = st.secrets.get(key)
+    except Exception:
+        # st.secrets may be unavailable when running locally without
+        # a .streamlit/secrets.toml file.
+        value = None
+
+    if value is None or str(value).strip() == "":
+        value = os.getenv(key, default)
+    return str(value) if value is not None else default
+
+
 APP_TITLE = "Document Q&A — RAG Chatbot"
+st.set_page_config(page_title=APP_TITLE, page_icon="📚", layout="wide")
+
 CHROMA_DIRECTORY = "./chroma_db"
 COLLECTION_NAME = "uploaded_documents"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-EMBEDDING_MODEL = os.getenv("OPENROUTER_EMBEDDING_MODEL", "perplexity/pplx-embed-v1-0.6b")
-DEFAULT_CHAT_MODEL = os.getenv(
+OPENROUTER_API_KEY = get_config("OPENROUTER_API_KEY")
+EMBEDDING_MODEL = get_config(
+    "OPENROUTER_EMBEDDING_MODEL", "perplexity/pplx-embed-v1-0.6b"
+)
+DEFAULT_CHAT_MODEL = get_config(
     "OPENROUTER_CHAT_MODEL", "nvidia/nemotron-3.5-super-vl:free"
 )
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
 
-st.set_page_config(page_title=APP_TITLE, page_icon="📚", layout="wide")
 
-
+# -----------------------------------------------------------------------------
+# LangChain resources
+# -----------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
 def get_vector_store(api_key: str) -> Chroma:
     """Open the persistent Chroma collection using OpenRouter embeddings."""
@@ -43,6 +67,8 @@ def get_vector_store(api_key: str) -> Chroma:
         model=EMBEDDING_MODEL,
         api_key=api_key,
         base_url=OPENROUTER_BASE_URL,
+        # OpenRouter supports an OpenAI-compatible embeddings endpoint.
+        # Disable local token counting for this non-OpenAI endpoint.
         check_embedding_ctx_length=False,
     )
     return Chroma(
@@ -284,12 +310,14 @@ if "index_notice" not in st.session_state:
 
 with st.sidebar:
     st.header("Settings")
-    api_key = st.text_input(
-        "OpenRouter API key",
-        value=os.getenv("OPENROUTER_API_KEY", ""),
-        type="password",
-        help="Your OpenRouter key is used for chat completions and embeddings. Avoid committing it to source control.",
-    )
+    # The API key is read only from local .env or Streamlit Secrets.
+    # It is intentionally never rendered as a UI input.
+    api_key = OPENROUTER_API_KEY
+    if not api_key:
+        st.warning(
+            "The app administrator must configure OPENROUTER_API_KEY "
+            "in the local .env file or Streamlit Secrets."
+        )
     model_name = st.text_input("Chat model", value=DEFAULT_CHAT_MODEL)
     top_k = st.slider("Retrieved chunks", min_value=1, max_value=8, value=4)
 
@@ -362,7 +390,10 @@ if user_question:
 
     with st.chat_message("assistant"):
         if not api_key:
-            answer = "Add your OpenRouter API key in the sidebar to start chatting."
+            answer = (
+                "The app is not configured yet. The app administrator must "
+                "add OPENROUTER_API_KEY to the local .env file or Streamlit Secrets."
+            )
             sources: list[dict[str, str]] = []
             st.warning(answer)
         else:
